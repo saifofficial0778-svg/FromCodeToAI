@@ -1,60 +1,27 @@
-import json
+"""Resume knowledge loader.
 
-from app.clients.groq_client import client
-from app.core.config import GROQ_MODEL
-from app.schemas.resume import Resume
+Pehle har sawal par PDF dobara padhi jaati thi aur ek alag LLM call se
+JSON me parse hoti thi — matlab har sawal = 2 Groq calls, slow jawab,
+aur parsing me guardrails (React basic hai, AWS par deploy nahi hai,
+location, relocation) ghum ho jaate the kyunki schema me woh fields
+the hi nahi.
 
-
-def parse_resume(resume_text: str) -> Resume:
-
-    resume_schema = Resume.model_json_schema()
-
-    system_prompt = f"""
-You are an expert resume parser.
-
-Extract information from the resume based on its meaning,
-not only exact section headings.
-
-Return ONLY valid JSON matching this schema:
-
-{resume_schema}
-
-Rules:
-
-1. Do not invent information.
-2. If a value is not available, return null.
-3. If a list has no information, return an empty list.
-4. Include internships inside experiences.
-5. Extract skills mentioned across the entire resume.
+Ab resume text ek baar load hokar cache ho jata hai aur seedha prompt
+me jaata hai. PDF badlo to server restart karna hoga.
 """
 
-    user_prompt = f"""
-Parse the following resume:
+from functools import lru_cache
+from pathlib import Path
 
-{resume_text}
-"""
+from app.services.pdf_service import read_pdf
 
-    response = client.chat.completions.create(
-        model=GROQ_MODEL,
-        messages=[
-            {
-                "role": "system",
-                "content": system_prompt
-            },
-            {
-                "role": "user",
-                "content": user_prompt
-            }
-        ],
-        response_format={
-            "type": "json_object"
-        }
-    )
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RESUME_PATH = PROJECT_ROOT / "data" / "Mohd_Saif_Main_00.pdf"
 
-    raw_output = response.choices[0].message.content
 
-    data = json.loads(raw_output)
-
-    resume = Resume(**data)
-
-    return resume
+@lru_cache(maxsize=1)
+def load_resume_text() -> str:
+    text = read_pdf(RESUME_PATH).strip()
+    if not text:
+        raise RuntimeError(f"Resume PDF se koi text nahi mila: {RESUME_PATH}")
+    return text

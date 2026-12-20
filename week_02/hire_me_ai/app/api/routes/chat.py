@@ -1,16 +1,13 @@
-import inspect
-from pathlib import Path
-
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.clients.groq_client import ChatbotNotConfigured, is_configured
+from app.core.rate_limit import check_rate_limit
 from app.schemas.chat import ChatRequest
 from app.services.chat_service import ask_candidate
-from app.services.pdf_service import read_pdf
-from app.services.resume_service import parse_resume
+from app.services.resume_service import load_resume_text
 from supabase_client import log_chat
-
 
 router = APIRouter()
 
@@ -23,36 +20,45 @@ def get_client_ip(http_request: Request) -> str | None:
 
 
 @router.post("/chat")
-def chat(request: ChatRequest, http_request: Request):
-
-    project_root = Path(__file__).resolve().parents[3]
-
-    resume_path = project_root / "data" / "Mohd_Saif_Main_00.pdf"
-
-    resume_text = read_pdf(resume_path)
-
-    resume = parse_resume(resume_text)
+async def chat(request: ChatRequest, http_request: Request):
+    if not is_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Chatbot is not configured on the server yet.",
+        )
 
     ip_address = get_client_ip(http_request)
-    user_agent = http_request.headers.get("user-agent")
+    allowed, retry_after = check_rate_limit(ip_address or "unknown")
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many questions. Please wait a bit and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
-    stream = ask_candidate(request.question, resume)
+    # Cache se aata hai — har sawal par PDF dobara nahi padhi jaati.
+    resume_text = load_resume_text()
+    user_agent = http_request.headers.get("user-agent")
 
     async def stream_and_log():
         full_answer = ""
-
-        # ask_candidate sync ya async generator, dono ho sakte hain — auto-detect
-        if inspect.isasyncgen(stream):
-            async for chunk in stream:
+        try:
+            async for chunk in ask_candidate(request.question, resume_text):
                 full_answer += chunk
                 yield chunk
-        else:
-            for chunk in stream:
-                full_answer += chunk
-                yield chunk
+        except ChatbotNotConfigured:
+            yield "Sorry, the chatbot is not configured on the server yet."
+            return
+        except Exception:
+            # Beech me stream toot jaye to visitor ko khaali screen
+            # ki jagah saaf message mile.
+            if not full_answer:
+                yield "Sorry, something went wrong. Please try again in a moment."
+            return
 
         # DB insert ek blocking call hai, threadpool mein daala taaki
-        # server ka event loop block na ho
+        # server ka event loop block na ho. Logging fail ho to bhi
+        # jawab visitor tak pahunch chuka hota hai.
         await run_in_threadpool(
             log_chat,
             question=request.question,
