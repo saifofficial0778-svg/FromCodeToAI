@@ -1,0 +1,142 @@
+"""Exercise the shipped profile and streaming pipeline without external services."""
+
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("GROQ_API_KEY", "test-key")
+
+import app.api.routes.chat as route
+import app.services.chat_service as service
+import app.services.resume_service as resume
+from app.core.rate_limit import reset_rate_limits
+from app.main import app
+from app.services.profile_context import select_context
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def isolated_services(monkeypatch):
+    reset_rate_limits()
+    monkeypatch.setattr(route, "is_configured", lambda: True)
+    monkeypatch.setattr(route, "log_chat", Mock())
+    monkeypatch.setattr(service, "get_client", Mock(side_effect=AssertionError("No network")))
+
+
+def test_profile_includes_all_pages_and_excludes_instructions():
+    text = resume.load_resume_text()
+    assert "\x7f" not in text and "Instructions for the AI Assistant" not in text
+    for fact in (
+        "Mohd Saif", "expected 2027", "SRMS CET (July 2026)", "94 automated tests",
+        "5 merged pull requests across 4 repositories", "6-month internship",
+        "5.7 This Portfolio and Its AI Chatbot", "available", "Saqafi Academy",
+    ):
+        assert fact in text
+
+
+@pytest.mark.parametrize("question", [
+    "Show me Saif’s projects", "What’s his tech stack?", "Tell me about his internship",
+])
+def test_starter_context_retains_project_overviews_and_background(question):
+    text = resume.load_resume_text()
+    context = select_context(question, text)
+    assert len(context) < 0.8 * len(text)
+    assert "SRMS Connect" in context and "JWT" in context and "6-month internship" in context
+    for title in ("Agentic SOC Triage Console", "Saqafi Academy", "Distributed Rate Limiter",
+                  "School ERP System", "Personal Notes RAG", "AI Resume Parser"):
+        assert title in context
+    assert "github.com/saifofficial0778-svg/distributed-rate-limiter" in context
+
+
+@pytest.mark.parametrize(("question", "fact"), [
+    ("SOC project ka result?", "20,000 synthetic events"),
+    ("Saqafi Academy mein sabse difficult kya tha?", "pinch zoom"),
+    ("रेट लिमिटर टेस्ट कितने थे?", "25 automated tests"),
+    ("How does ERP handle payments?", "MySQL transaction"),
+    ("Why Qdrant?", "5 of my 6 test queries"),
+    ("Resume parser challenges?", "schema"),
+    ("How does Sheikhu work?", "cold starts"),
+])
+def test_specific_questions_keep_evidence_from_the_right_project(question, fact):
+    text = resume.load_resume_text()
+    context = select_context(question, text)
+    assert fact in " ".join(context.split())
+    assert len(context) < len(text)
+
+
+def test_unclear_questions_and_new_document_layouts_keep_all_facts():
+    text = resume.load_resume_text()
+    for q in ("Compare the SOC console and ERP", "What are his goals?", "उसने क्या सीखा?"):
+        assert select_context(q, text) == text
+    assert select_context("SOC console?", "New layout") == "New layout"
+
+
+def test_cached_pdf_refreshes_after_replacement(tmp_path, monkeypatch):
+    file = tmp_path / "test.pdf"
+    file.write_bytes(b"Version one")
+    reader = Mock(side_effect=lambda p: p.read_text())
+    monkeypatch.setattr(resume, "RESUME_PATH", file)
+    monkeypatch.setattr(resume, "read_pdf", reader)
+    assert resume.load_resume_text() == resume.load_resume_text() == "Version one"
+    assert reader.call_count == 1
+    file.write_bytes(b"Updated version two")
+    assert resume.load_resume_text() == "Updated version two"
+    assert reader.call_count == 2
+
+
+def test_missing_profile_returns_service_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(resume, "RESUME_PATH", tmp_path / "missing.pdf")
+    response = client.post("/chat", json={"question": "Where is Saif based?"})
+    assert response.status_code == 503
+    assert "missing.pdf" not in response.text
+    service.get_client.assert_not_called()
+
+
+def test_stream_uses_updated_evidence_and_keeps_user_text_out_of_system(monkeypatch):
+    stream = AsyncMock()
+    stream.__aenter__.return_value = stream
+    stream.__aiter__.return_value = [
+        SimpleNamespace(choices=[]),
+        *[SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+          for text in ("Saif ने ", "25 automated tests लिखे।")],
+    ]
+    create = AsyncMock(return_value=stream)
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(service, "get_client", lambda: fake)
+    question = "Rate limiter पर कितने tests हैं?"
+    response = client.post("/chat", json={"question": question})
+    assert response.text == "Saif ने 25 automated tests लिखे।"
+    create.assert_awaited_once()
+    args = create.await_args.kwargs
+    system, user = args["messages"]
+    assert args["stream"] and args["max_completion_tokens"] == 800
+    assert "Sheikhu" in system["content"] and question not in system["content"]
+    data = json.loads(user["content"])
+    assert data["question"] == question and "25 automated tests" in data["profile"]
+    assert route.log_chat.call_args.kwargs["answer"] == response.text
+    stream.__aexit__.assert_awaited_once()
+
+
+def test_no_empty_reply_on_provider_failure(monkeypatch):
+    async def empty_stream(*args):
+        if False:
+            yield ""
+
+    monkeypatch.setattr(route, "ask_candidate", empty_stream)
+    response = client.post("/chat", json={"question": "What did he build?"})
+    assert "try again" in response.text.lower()
+    route.log_chat.assert_not_called()
+
+
+def test_rate_limit_wait_time_is_visible_to_portfolio(monkeypatch):
+    monkeypatch.setattr(route, "check_rate_limit", lambda _: (False, 39))
+    response = client.post("/chat", json={"question": "Hi"},
+                           headers={"Origin": "http://127.0.0.1:4173"})
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "39"
+    assert "retry-after" in response.headers["access-control-expose-headers"].lower()

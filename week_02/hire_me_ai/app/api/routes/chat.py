@@ -6,7 +6,7 @@ from app.clients.groq_client import ChatbotNotConfigured, is_configured
 from app.core.rate_limit import check_rate_limit
 from app.schemas.chat import ChatRequest
 from app.services.chat_service import ask_candidate
-from app.services.resume_service import load_resume_text
+from app.services.resume_service import ProfileUnavailable, load_resume_text
 from supabase_client import log_chat
 
 router = APIRouter()
@@ -37,14 +37,17 @@ async def chat(request: ChatRequest, http_request: Request):
         )
 
     # Cache se aata hai — har sawal par PDF dobara nahi padhi jaati.
-    resume_text = load_resume_text()
+    try:
+        resume_text = await run_in_threadpool(load_resume_text)
+    except ProfileUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Profile temporarily unavailable.") from exc
     user_agent = http_request.headers.get("user-agent")
 
     async def stream_and_log():
-        full_answer = ""
+        chunks = []
         try:
             async for chunk in ask_candidate(request.question, resume_text):
-                full_answer += chunk
+                chunks.append(chunk)
                 yield chunk
         except ChatbotNotConfigured:
             yield "Sorry, the chatbot is not configured on the server yet."
@@ -52,8 +55,12 @@ async def chat(request: ChatRequest, http_request: Request):
         except Exception:
             # Beech me stream toot jaye to visitor ko khaali screen
             # ki jagah saaf message mile.
-            if not full_answer:
+            if not chunks:
                 yield "Sorry, something went wrong. Please try again in a moment."
+            return
+
+        if not chunks:
+            yield "Sorry, I couldn't get an answer. Please try again."
             return
 
         # DB insert ek blocking call hai, threadpool mein daala taaki
@@ -62,7 +69,7 @@ async def chat(request: ChatRequest, http_request: Request):
         await run_in_threadpool(
             log_chat,
             question=request.question,
-            answer=full_answer,
+            answer="".join(chunks),
             ip_address=ip_address,
             user_agent=user_agent,
         )

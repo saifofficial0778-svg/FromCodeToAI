@@ -12,15 +12,21 @@ Portfolio (React, Vercel)
   -> POST /chat  { "question": "..." }
   -> FastAPI
        - per-IP rate limit (default 20 questions / 10 minutes)
-       - resume text loaded once and cached (data/Mohd_Saif_Main_00.pdf)
+       - resume text cached per file version (data/Mohd_Saif_Main_00.pdf)
        - Groq streaming completion, answers only from the resume
        - chat logged to Supabase (optional, never blocks the answer)
   -> streamed plain-text answer
 ```
 
-The resume PDF is the chatbot's only knowledge source, including its
-positioning notes and guardrails. To update what the chatbot knows,
-replace `data/Mohd_Saif_Main_00.pdf` and restart/redeploy the backend.
+The chatbot reads candidate facts from `data/Mohd_Saif_Main_00.pdf`. Replace
+it with a text-based PDF. Each process notices a changed file size or modification
+time on the next request. To update Render, a new deployment must include the file.
+
+Sheikhu separates the visitor's question and the PDF from the system rules.
+The portfolio's starter questions use project overviews. A question naming a
+project keeps its full details. General and comparison questions use the full
+profile. If the numbered project format changes, the selector falls back to
+all available facts. No embeddings, extra API calls or new credentials are needed.
 
 ## Run locally
 
