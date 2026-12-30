@@ -37,7 +37,8 @@ def test_too_long_question_rejected():
 
 
 def test_chat_streams_answer(monkeypatch):
-    async def fake_ask(question, resume_text):
+    async def fake_ask(question, resume_text, history):
+        assert history == []
         assert "Mohd Saif" in resume_text
         yield "Hello "
         yield "from the candidate."
@@ -51,7 +52,7 @@ def test_chat_streams_answer(monkeypatch):
 
 
 def test_rate_limit_returns_429(monkeypatch):
-    async def fake_ask(question, resume_text):
+    async def fake_ask(question, resume_text, history):
         yield "ok"
 
     monkeypatch.setattr(chat_route, "ask_candidate", fake_ask)

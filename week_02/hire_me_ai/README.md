@@ -58,7 +58,14 @@ chatbot and logging are configured (never the secret values).
 
 - `GET /` — simple "backend is running" message
 - `GET /health` — status + what is configured
-- `POST /chat` — `{ "question": "..." }` (1–500 chars), streams the answer
+- `POST /chat` accepts a question of 1–500 characters and streams an English answer.
+  The optional `history` field is an array of up to four completed
+  `{ "question": "...", "answer": "..." }` pairs in chronological order.
+  Each prior question is limited to 500 characters and each answer to 1,200.
+  The model uses these pairs to interpret follow-ups. Only the profile supplies
+  facts about Saif. The server keeps no conversation state between requests.
+  Optional Supabase logging still records each current exchange separately.
+  Clearing the chat in the browser leaves those logs unchanged.
 
 ## Tests
 

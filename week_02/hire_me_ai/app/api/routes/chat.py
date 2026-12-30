@@ -46,7 +46,7 @@ async def chat(request: ChatRequest, http_request: Request):
     async def stream_and_log():
         chunks = []
         try:
-            async for chunk in ask_candidate(request.question, resume_text):
+            async for chunk in ask_candidate(request.question, resume_text, request.history):
                 chunks.append(chunk)
                 yield chunk
         except ChatbotNotConfigured:
