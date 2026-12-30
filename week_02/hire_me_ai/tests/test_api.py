@@ -10,14 +10,9 @@ os.environ.setdefault("GROQ_API_KEY", "test-key")
 from fastapi.testclient import TestClient
 
 import app.api.routes.chat as chat_route
-from app.core.rate_limit import reset_rate_limits
 from app.main import app
 
 client = TestClient(app)
-
-
-def setup_function():
-    reset_rate_limits()
 
 
 def test_health():

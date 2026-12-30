@@ -1,40 +1,28 @@
-"""Simple per-IP sliding-window rate limiter.
+"""Atomic rolling daily quota shared by workers on the same filesystem."""
 
-In-memory hai, matlab ek hi server instance ke liye sahi hai.
-Kal ko multiple instances chalao to yehi logic Redis par le jana hoga
-(jaise Distributed Rate Limiter project me kiya tha) taaki sab
-instances ek hi count dekhein.
-"""
-
-import threading
+import math
+import sqlite3
 import time
-from collections import defaultdict, deque
+from contextlib import closing
+from pathlib import Path
 
-from app.core.config import RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECONDS
-
-_lock = threading.Lock()
-_hits: dict[str, deque[float]] = defaultdict(deque)
+DATABASE = Path(__file__).resolve().parents[2] / ".chat-quota.sqlite3"
+LIMIT = 20
+WINDOW = 24 * 60 * 60
 
 
 def check_rate_limit(client_id: str) -> tuple[bool, int]:
-    """Return (allowed, retry_after_seconds)."""
-    now = time.monotonic()
-    window_start = now - RATE_LIMIT_WINDOW_SECONDS
-
-    with _lock:
-        hits = _hits[client_id]
-        while hits and hits[0] <= window_start:
-            hits.popleft()
-
-        if len(hits) >= RATE_LIMIT_MAX_REQUESTS:
-            retry_after = int(hits[0] + RATE_LIMIT_WINDOW_SECONDS - now) + 1
-            return False, max(retry_after, 1)
-
-        hits.append(now)
+    with closing(sqlite3.connect(DATABASE, timeout=5)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS hits (ip TEXT NOT NULL, ts REAL NOT NULL)")
+        db.execute("CREATE INDEX IF NOT EXISTS hits_ip_time ON hits(ip, ts)")
+        db.execute("CREATE INDEX IF NOT EXISTS hits_time ON hits(ts)")
+        now = time.time()
+        db.execute("DELETE FROM hits WHERE ts <= ?", (now - WINDOW,))
+        count, oldest = db.execute(
+            "SELECT count(*), min(ts) FROM hits WHERE ip = ?", (client_id,)
+        ).fetchone()
+        if count >= LIMIT:
+            return False, max(1, math.ceil(oldest + WINDOW - now))
+        db.execute("INSERT INTO hits VALUES (?, ?)", (client_id, now))
         return True, 0
-
-
-def reset_rate_limits() -> None:
-    """Tests ke liye."""
-    with _lock:
-        _hits.clear()

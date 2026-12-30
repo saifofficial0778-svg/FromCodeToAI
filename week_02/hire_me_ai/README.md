@@ -11,7 +11,7 @@ Supabase.
 Portfolio (React, Vercel)
   -> POST /chat  { "question": "..." }
   -> FastAPI
-       - per-IP rate limit (default 20 questions / 10 minutes)
+       - per-IP rate limit (20 questions per rolling 24 hours)
        - resume text cached per file version (data/Mohd_Saif_Main_00.pdf)
        - Groq streaming completion, answers only from the resume
        - chat logged to Supabase (optional, never blocks the answer)
@@ -51,8 +51,6 @@ chatbot and logging are configured (never the secret values).
 | `GROQ_API_KEY` | Yes | Groq API key for answers |
 | `GROQ_MODEL` | No | Defaults to `llama-3.3-70b-versatile` |
 | `SUPABASE_URL` / `SUPABASE_KEY` | No | Chat logging; skipped if missing |
-| `RATE_LIMIT_MAX_REQUESTS` | No | Per-IP limit, default 20 |
-| `RATE_LIMIT_WINDOW_SECONDS` | No | Rate-limit window, default 600 |
 
 ## Endpoints
 
@@ -66,6 +64,14 @@ chatbot and logging are configured (never the secret values).
   facts about Saif. The server keeps no conversation state between requests.
   Optional Supabase logging still records each current exchange separately.
   Clearing the chat in the browser leaves those logs unchanged.
+
+## Chat quota
+
+The server admits 20 chat requests per IP in a rolling 24-hour window.
+Rejected requests return HTTP 429 with Retry-After and consume no slot.
+SQLite stores IPs and timestamps in .chat-quota.sqlite3 and removes expired rows
+on the next request. Workers must share this file. Replacing an ephemeral disk
+resets the counts. Chat history and the quota are independent.
 
 ## Tests
 

@@ -13,7 +13,6 @@ os.environ.setdefault("GROQ_API_KEY", "test-key")
 import app.api.routes.chat as route
 import app.services.chat_service as service
 import app.services.resume_service as resume
-from app.core.rate_limit import reset_rate_limits
 from app.main import app
 from app.services.profile_context import select_context
 
@@ -22,7 +21,6 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def isolated_services(monkeypatch):
-    reset_rate_limits()
     monkeypatch.setattr(route, "is_configured", lambda: True)
     monkeypatch.setattr(route, "log_chat", Mock())
     monkeypatch.setattr(service, "get_client", Mock(side_effect=AssertionError("No network")))
@@ -247,4 +245,37 @@ def test_rate_limit_wait_time_is_visible_to_portfolio(monkeypatch):
                            headers={"Origin": "http://127.0.0.1:4173"})
     assert response.status_code == 429
     assert response.headers["retry-after"] == "39"
+    detail = response.json()["detail"]
+    assert "Error 429" in detail and "20 questions" in detail
+    assert "24 hours" in detail and "39 seconds" in detail
     assert "retry-after" in response.headers["access-control-expose-headers"].lower()
+
+
+@pytest.mark.parametrize("question", [
+    "ek ek code dena tum muje koi sa b", "Give me any code", "Write a Python function",
+    "कोई भी कोड लिख दो", "Python ka code do", "Solve two_sum", "Implement binary search in Java",
+    "Generate an SQL query", "Please debug this code", "Write code for Saif's project",
+])
+def test_random_code_requests_skip_provider(question):
+    response = client.post("/chat", json={"question": question})
+    assert response.status_code == 200
+    assert "explore Saif’s skills" in response.text
+    assert "https://github.com/saifofficial0778-svg" in response.text
+    service.get_client.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    "How did Saif implement the rate limiter?", "What did Saif build with Python?",
+    "Show me his GitHub code", "Where is his source code?", "What did he build with LangGraph?",
+])
+def test_portfolio_questions_still_reach_provider(monkeypatch, question):
+    create = mock_provider(monkeypatch, provider_stream("Saif uses Python."))
+    assert client.post("/chat", json={"question": question}).text == "Saif uses Python."
+    create.assert_awaited_once()
+
+
+@pytest.mark.parametrize("reply", ["[OUT_OF_SCOPE]", "def two_sum(nums, target):\n"])
+def test_scope_redirect_before_unsafe_output(monkeypatch, reply):
+    mock_provider(monkeypatch, provider_stream(reply))
+    response = client.post("/chat", json={"question": "Can you help me?"})
+    assert "explore Saif’s skills" in response.text and reply not in response.text

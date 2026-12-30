@@ -1,3 +1,7 @@
+import os
+import sqlite3
+from ipaddress import ip_address as parse_ip
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
@@ -13,10 +17,15 @@ router = APIRouter()
 
 
 def get_client_ip(http_request: Request) -> str | None:
-    forwarded = http_request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return http_request.client.host if http_request.client else None
+    value = http_request.client.host if http_request.client else None
+    if os.getenv("RENDER") == "true":
+        forwarded = http_request.headers.get("x-forwarded-for", "")
+        value = http_request.headers.get("cf-connecting-ip") or forwarded.split(",")[0] or value
+    try:
+        ip = parse_ip((value or "").strip())
+        return str(getattr(ip, "ipv4_mapped", None) or ip)
+    except ValueError:
+        return None
 
 
 @router.post("/chat")
@@ -28,11 +37,18 @@ async def chat(request: ChatRequest, http_request: Request):
         )
 
     ip_address = get_client_ip(http_request)
-    allowed, retry_after = check_rate_limit(ip_address or "unknown")
+    try:
+        allowed, retry_after = await run_in_threadpool(check_rate_limit, ip_address or "unknown")
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="Chat temporarily unavailable.") from exc
     if not allowed:
         raise HTTPException(
             status_code=429,
-            detail="Too many questions. Please wait a bit and try again.",
+            detail=(
+                "Error 429: This IP address has used all 20 questions in the last 24 hours. "
+                "You can ask again 24 hours after the oldest counted question. "
+                f"Try again in {retry_after} seconds."
+            ),
             headers={"Retry-After": str(retry_after)},
         )
 

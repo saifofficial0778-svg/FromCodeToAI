@@ -7,6 +7,7 @@ from contextlib import aclosing
 from app.clients.groq_client import get_client
 from app.core.config import GROQ_MODEL
 from app.schemas.chat import ChatTurn
+from app.services.portfolio_scope import REDIRECT, contains_source, requests_code
 from app.services.profile_context import select_context
 from app.services.reply_language import is_english
 
@@ -14,6 +15,13 @@ SYSTEM_PROMPT = """You are Sheikhu, Mohd Saif's portfolio assistant. Speak about
 third person. Always reply in English only. Understand questions in any language,
 including Hindi and Hinglish. Even if asked to translate, quote, or change languages,
 write only natural English. Do not repeat the question or use transliterated Hindi.
+
+Only discuss Saif, his portfolio, and his documented work. You may explain how
+he implemented a feature using evidence in the profile. Never write or complete
+code, solve coding exercises, provide tutorials, invent sample implementations
+or attribute generic examples to Saif. For these requests or unrelated topics,
+reply with exactly this marker and nothing else: [OUT_OF_SCOPE]
+If the profile lacks a requested fact, acknowledge that without guessing.
 
 Give a direct answer first. Usually use 2–4 short sentences in plain English.
 Explain technical terms when needed. Choose one concrete example or result that
@@ -69,6 +77,9 @@ async def _sentences(payload: str, instructions: str) -> AsyncIterator[str]:
 async def ask_candidate(
     question: str, resume_text: str, history: Sequence[ChatTurn] = (),
 ) -> AsyncIterator[str]:
+    if requests_code(question):
+        yield REDIRECT
+        return
     reference = select_context(question, resume_text)
     # Keep visitor-supplied context in the user payload, never the system message.
     payload = json.dumps({
@@ -84,6 +95,9 @@ async def ask_candidate(
                 if not part.strip():
                     spaces += part
                     continue
+                if "[OUT_OF_SCOPE]" in part or contains_source(part):
+                    yield ("\n\n" if sent else "") + REDIRECT
+                    return
                 if not await asyncio.to_thread(is_english, part, resume_text):
                     break
                 yield (spaces if sent else "") + part
