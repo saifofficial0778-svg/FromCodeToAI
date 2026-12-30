@@ -55,6 +55,8 @@ idna==3.19
     #   anyio
     #   httpx
     #   yarl
+langdetect==1.0.9
+    # via hire-me-ai
 lxml==6.1.3
     # via python-docx
 multidict==7.0.0
@@ -88,6 +90,8 @@ python-dotenv==1.2.3
     # via hire-me-ai
 realtime==2.31.0
     # via supabase
+six==1.17.0
+    # via langdetect
 sniffio==1.3.1
     # via groq
 starlette==1.6.0

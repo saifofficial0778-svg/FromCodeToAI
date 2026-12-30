@@ -26,7 +26,12 @@ Sheikhu separates the visitor's question and the PDF from the system rules.
 The portfolio's starter questions use project overviews. A question naming a
 project keeps its full details. General and comparison questions use the full
 profile. If the numbered project format changes, the selector falls back to
-all available facts. No embeddings, extra API calls or new credentials are needed.
+all available facts.
+
+Visitors can ask in any language. Sheikhu answers in English. The server checks
+complete sentences and list items locally before streaming them. It retries once
+if the opening fails the language check. After streaming starts, it keeps the
+verified text and stops at any failed check so the answer is never repeated.
 
 ## Run locally
 
