@@ -14,6 +14,11 @@ ALLOWED_ORIGINS = [
     "http://127.0.0.1:3000",
     "http://localhost:4173",
     "http://127.0.0.1:4173",
+    # Portfolio ke apne naam — pehle Vercel wala, phir January me
+    # lene wala custom domain, taaki dono par chatbot chale.
+    "https://mohdsaif.vercel.app",
+    "https://mohdsaif.dev",
+    "https://www.mohdsaif.dev",
 ]
 
 app.add_middleware(
